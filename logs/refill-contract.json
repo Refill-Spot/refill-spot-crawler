@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Refill Spot staging export v1",
+  "description": "Local staging only. confirmed means explicit source listing evidence, never verified current availability. App must review currentness and require main_meal/buffet scope before publication. sourceId is DiningCode identity, never crawler DB id. Null provenance stays null; updated_at is not observedAt. conditions preserve full evidence clauses verbatim. Legacy rows have unknown eligibility. No app DB compatibility is claimed.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "stores"],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "stores": {"type": "array", "items": {"$ref": "#/$defs/store"}}
+  },
+  "$defs": {
+    "nullableString": {"type": ["string", "null"]},
+    "status": {"enum": ["confirmed", "needs_review", "ended", "unknown"]},
+    "scope": {"enum": ["main_meal", "buffet", "side_refill", "unknown"]},
+    "strings": {"type": "array", "items": {"type": "string"}},
+    "eligibility": {
+      "type": "object", "additionalProperties": false,
+      "required": ["sourceId", "sourceUrl", "observedAt", "status", "scope", "parseStatus", "currentness", "evidence", "conditions", "offerings"],
+      "properties": {
+        "sourceId": {"$ref": "#/$defs/nullableString"},
+        "sourceUrl": {"type": ["string", "null"], "format": "uri", "pattern": "^https?://"},
+        "observedAt": {"type": ["string", "null"], "format": "date-time"},
+        "status": {"$ref": "#/$defs/status"},
+        "scope": {"$ref": "#/$defs/scope"},
+        "parseStatus": {"enum": ["parsed", "missing_section", "parse_error", "legacy_unverified"]},
+        "currentness": {"const": "unverified"},
+        "conditions": {"$ref": "#/$defs/strings"},
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["text", "kind", "status", "scope"],
+            "properties": {
+              "text": {"type": "string", "minLength": 1},
+              "kind": {"enum": ["menu", "mention", "review"]},
+              "status": {"$ref": "#/$defs/status"},
+              "scope": {"$ref": "#/$defs/scope"}
+            }
+          }
+        },
+        "offerings": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["name", "price", "scope", "evidenceText"],
+            "properties": {
+              "name": {"type": "string", "minLength": 1},
+              "price": {"type": "string"},
+              "scope": {"enum": ["main_meal", "buffet", "side_refill"]},
+              "evidenceText": {"type": "string", "minLength": 1}
+            }
+          }
+        }
+      },
+      "allOf": [{
+        "if": {"properties": {"status": {"const": "confirmed"}}},
+        "then": {"properties": {
+          "sourceId": {"type": "string", "minLength": 1},
+          "sourceUrl": {"type": "string"},
+          "observedAt": {"type": "string"},
+          "parseStatus": {"const": "parsed"},
+          "evidence": {"minItems": 1},
+          "offerings": {"minItems": 1}
+        }},
+        "else": {"properties": {"offerings": {"maxItems": 0}}}
+      }]
+    },
+    "store": {
+      "type": "object", "additionalProperties": false,
+      "required": ["name", "address", "latitude", "longitude", "phoneNumber", "menuItems", "price", "priceDetails", "openHours", "openHoursRaw", "breakTime", "lastOrder", "holiday", "eligibility"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "address": {"$ref": "#/$defs/nullableString"},
+        "latitude": {"type": ["number", "null"], "minimum": -90, "maximum": 90},
+        "longitude": {"type": ["number", "null"], "minimum": -180, "maximum": 180},
+        "phoneNumber": {"$ref": "#/$defs/nullableString"},
+        "menuItems": {"type": "array", "items": {"type": "object", "description": "Original crawler menu object retained without promoting it to an offering."}},
+        "price": {"$ref": "#/$defs/nullableString"},
+        "priceDetails": {"type": "array"},
+        "openHours": {"$ref": "#/$defs/nullableString"},
+        "openHoursRaw": {"$ref": "#/$defs/nullableString"},
+        "breakTime": {"$ref": "#/$defs/nullableString"},
+        "lastOrder": {"$ref": "#/$defs/nullableString"},
+        "holiday": {"$ref": "#/$defs/nullableString"},
+        "eligibility": {"$ref": "#/$defs/eligibility"}
+      }
+    }
+  },
+  "examples": [
+    {"schemaVersion": 1, "stores": [{"name": "Synthetic main meal fixture", "address": null, "latitude": null, "longitude": null, "phoneNumber": null, "menuItems": [{"name": "삼겹살 무한리필 2인 이상 90분", "price": "19000원"}, {"name": "냉면", "price": "6000원"}], "price": "19000원", "priceDetails": [], "openHours": "11:00-22:00", "openHoursRaw": null, "breakTime": null, "lastOrder": null, "holiday": null, "eligibility": {"sourceId": "fixture-1", "sourceUrl": "https://example.org/fixture-1", "observedAt": "2026-01-01T00:00:00Z", "status": "confirmed", "scope": "main_meal", "parseStatus": "parsed", "currentness": "unverified", "evidence": [{"text": "삼겹살 무한리필 2인 이상 90분 19000원", "kind": "menu", "status": "confirmed", "scope": "main_meal"}], "conditions": ["삼겹살 무한리필 2인 이상 90분 19000원"], "offerings": [{"name": "삼겹살 무한리필 2인 이상 90분", "price": "19000원", "scope": "main_meal", "evidenceText": "삼겹살 무한리필 2인 이상 90분 19000원"}]}}]},
+    {"schemaVersion": 1, "stores": [{"name": "Synthetic ended fixture", "address": null, "latitude": null, "longitude": null, "phoneNumber": null, "menuItems": [], "price": null, "priceDetails": [], "openHours": null, "openHoursRaw": null, "breakTime": null, "lastOrder": null, "holiday": null, "eligibility": {"sourceId": "fixture-2", "sourceUrl": "https://example.org/fixture-2", "observedAt": "2026-01-01T00:00:00Z", "status": "ended", "scope": "unknown", "parseStatus": "missing_section", "currentness": "unverified", "evidence": [{"text": "무한리필 종료", "kind": "mention", "status": "ended", "scope": "unknown"}], "conditions": ["무한리필 종료"], "offerings": []}}]}
+  ]
+}

@@ -202,12 +202,13 @@ SUPABASE_KEY=your_supabase_anon_key
 
 #### 마이그레이션 실행:
 ```bash
-# 스키마 생성
-python src/utils/supabase_migration.py
-
-# 데이터 마이그레이션
-python src/utils/data_migration.py
+# Offline staging only; no schema creation or production DB writes
+python -m src.utils.data_migration --input crawler-rows.json --output staging.json
 ```
+
+Current eligibility contract: `logs/refill-contract.json`. Follow
+`docs/DATA_MIGRATION_GUIDE.md`; the historical live verification commands below
+are not part of the safe export workflow.
 
 ### 2. 마이그레이션 검증
 ```bash
