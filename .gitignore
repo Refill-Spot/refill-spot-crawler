@@ -27,6 +27,7 @@ env/
 ENV/
 .cursor/
 .claude/
+.gjc/
 data/images
 
 # IDE
@@ -38,6 +39,7 @@ data/images
 
 # Logs
 logs/*.log
+logs/refill-integration-output.json
 *.log
 
 # Database
@@ -51,7 +53,11 @@ data/*.csv
 data/*.xlsx
 reports/*.html
 reports/*.png
-reports/*.pdfㄴㄴ
+reports/*.pdf
+
+# Local crawl outputs
+seoul_crawling_results_*.json
+system_status.json
 
 # Configuration
 .env

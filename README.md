@@ -2,6 +2,102 @@
 
 서울시 무료 리필 가능 음식점 정보를 자동으로 수집하고 관리하는 고도화된 크롤링 시스템입니다.
 
+## Seoul-only pending candidate discovery
+
+`scripts/discover_seoul.py` queries only the 25 official Seoul districts using
+`서울 <구> 무한리필` on DiningCode search. Required inputs:
+`--existing-manifest <current-436-ID-manifest.json>` (the manifest format below,
+exactly 436 unique alphanumeric IDs), `--checkpoint <discovery-checkpoint.json>`,
+`--output <pending-candidates.json>`, and `--confirm-source-permission`.
+The permission flag confirms the operator's prior source collection permission.
+`--limit-districts` defaults to 3, maximum 25, in the script's fixed district order.
+Transport uses only installed `ego-browser nodejs` via subprocess, sequentially, with a 3-second
+gap and 120-second call timeout. Each district is checkpointed; attempted districts
+are not retried on resume. Increasing the limit extends the same checkpoint.
+Any transport error or CAPTCHA/access block stops discovery without bypass.
+Only heading names, profile IDs/URLs and explicitly semantic result addresses
+are retained; missing addresses stay null. Reviews and images are not collected.
+Known IDs and cross-district duplicates are excluded. Output is a **pending-only,
+non-publication envelope**, not an import/export payload: search presence confirms
+neither Seoul location nor refill eligibility. Every candidate remains
+`regionStatus='needs_address_verification'`; missing/invalid fields and district
+error statuses are reported separately. A killed CLI can prevent owned-space cleanup.
+
+Offline verification (mocked ego-browser and local Node DOM-contract tests; no source access):
+`venv/Scripts/python.exe -m pytest src/tests/test_discover_seoul.py -q`
+
+## Manual local staging collector
+
+`scripts/collect_staging.py` is a separate, bounded staging path; the legacy
+automation described below does **not** authorize scheduled or bulk source access.
+Source reuse rights have not been established. No fetching occurs without explicit
+`--confirm-source-permission`; this flag is an operator assertion, not permission
+granted by this project. Do not schedule this command. It never connects to a
+database or publishes results.
+
+Manifest JSON is an array:
+
+```json
+[{"sourceId":"fixture-main","sourceUrl":"https://www.diningcode.com/profile.php?rid=fixture-main","name":"Synthetic fixture","address":"Synthetic address"}]
+```
+
+Only HTTPS `www.diningcode.com/profile.php` URLs with exactly the matching `rid`
+are accepted. `name` and `address` may contain known existing business identity
+only; do not invent them. They are optional manifest fields, but the export
+contract requires a name: without a supplied known name, collection records
+`parse_failure` rather than guessing one. Missing address remains null.
+
+Windows virtual-environment examples (synthetic fixtures, no network):
+
+```powershell
+venv/Scripts/python.exe scripts/collect_staging.py --manifest manifest.json --checkpoint staging-checkpoint.json --output staging.json --report staging-report.json --dry-run
+venv/Scripts/python.exe scripts/collect_staging.py --manifest manifest.json --checkpoint staging-checkpoint.json --output staging.json --report staging-report.json --offline-html-dir fixtures --limit 5
+venv/Scripts/python.exe -m pytest src/tests/test_collection.py src/tests/test_refill_contract.py -q
+```
+
+Offline fixtures are UTF-8 `<sourceId>.html` files, explicitly marked
+`synthetic/offline` in checkpoint/report. Offline mode cannot be combined with
+the permission flag. Dry-run validates input without fetching or writing.
+For separately authorized source access, omit offline mode and supply
+`--confirm-source-permission`; transport uses installed `ego-browser nodejs`, rendered
+DOM only, and a new isolated task space per request. Existing user tabs are never attached
+or closed. CAPTCHA/access denial stops the run without bypass.
+
+Defaults: at most 5 attempted records per invocation (`--limit` 1–30), minimum
+2-second request-start gap (`--gap`), 120-second CLI timeout. Successes resume
+only with matching source/identity, parser-version/configuration, and offline
+fixture-content fingerprints. Errors receive at most one attempt per invocation;
+three consecutive `timeout`/`parse_failure` outcomes stop the run, and a blocked
+page stops immediately. Successes and data-review outcomes reset that streak.
+`missing_menu` and `source_unavailable` remain counted in `errors` and
+`reviewRequired`, with per-record review flags and evidence codes, not page-body
+logs. An explicit unavailable/deleted-page message is `source_unavailable`,
+not a parser failure or evidence that the business has closed.
+
+Checkpoints are atomically replaced after every attempted record. Exports and
+reports are individually atomic, not a multi-file transaction; rerun after an
+interruption to reconstruct them from the checkpoint. Use one process per
+checkpoint. Keep the checkpoint with its export; an existing export without its
+checkpoint is refused. A failed refresh retains the prior successful business
+record and original observation time, flagged in `retainedPriorSuccess`.
+Accumulated successes (including entries no longer in the manifest) stay in the
+export; use separate paths for a different collection. Source and synthetic
+checkpoints cannot be mixed.
+
+Only supported menu/hours/category sections reach the existing extractors and
+`build_export` validation. HTML, screenshots, images, reviews, page-wide
+mentions, and account information are not persisted. The report includes source
+and observation times, partial counts, errors, and stop reasons. Offline
+observation time means fixture processing time, not a live source observation.
+`confirmed` describes listing evidence only: currentness remains `unverified`,
+and human review is required before any publication.
+
+Limitations: live transport is not validated by offline tests; unexpected ego-browser
+output fails closed. Normal execution closes only its owned task space in `finally`;
+a killed CLI/browser crash can prevent cleanup. Source HTML changes still need
+parser review. Resume skips successful live records without checking freshness;
+use a new checkpoint/output for an explicitly authorized fresh observation.
+
 ## 📋 목차
 
 - [프로젝트 개요](#-프로젝트-개요)
@@ -229,10 +325,8 @@ python -m src.automation.notification_system
 # 데이터 검증 실행
 python src/utils/data_validator.py
 
-# 데이터 마이그레이션 (환경변수 사용)
-python src/utils/data_migration.py --test  # 테스트 (10개만)
-python src/utils/data_migration.py --limit 100  # 100개만
-python src/utils/data_migration.py  # 전체 마이그레이션
+# Offline staging export only; no DB connection or production import
+python -m src.utils.data_migration --input crawler-rows.json --output staging.json
 ```
 
 ### 테스트 실행
@@ -259,26 +353,24 @@ python src/tests/stage5_test.py
 
 #### 2. 데이터 마이그레이션 시스템 (`data_migration.py`)
 
-- **스키마 변환**: 크롤러 DB (복잡) → 프로젝트 DB (단순)
-- **데이터 가공**: 가격 통합, 무한리필 아이템 추출, 이미지 URL 검증
-- **카테고리 매핑**: 30+ 상세 카테고리를 표준 카테고리로 변환
-- **품질 보장**: 트랜잭션 관리, 로깅, 자동 롤백
+- Local JSON input to validated staging JSON only; no database writes.
+- Exact contract and examples: `logs/refill-contract.json`.
+- Eligibility: `confirmed/needs_review/ended/unknown`; scope:
+  `main_meal/buffet/side_refill/unknown`. Confirmation is source evidence, not current availability.
+- General menus, prices and hours remain separate from explicit refill offerings.
+- Crawler persistence requires the new `refill_evidence JSONB` column declared in
+  `config/init.sql`; existing DBs need a separately authorized schema update.
+- See `docs/DATA_MIGRATION_GUIDE.md` for parent importer requirements and legacy-data handling.
 
-### 마이그레이션 프로세스 ✅ **완료**
+### Offline export verification
 
 ```bash
-# 1단계: 데이터 검증 ✅
-python src/utils/data_validator.py
-
-# 2단계: 테스트 마이그레이션 (10개) ✅
-python src/utils/data_migration.py --test
-
-# 3단계: 제한된 마이그레이션 (100개) ✅
-python src/utils/data_migration.py --limit 100
-
-# 4단계: 전체 마이그레이션 ✅ 362개 가게 100% 성공
-python src/utils/data_migration.py
+python -m unittest src.tests.test_refill_contract -v
+python -m src.utils.data_migration --input crawler-rows.json --output staging.json
 ```
+
+The historical migration statistics below do not validate eligibility or authorize
+production ingestion. Legacy DB migration commands are not the supported export path.
 
 ### 🎉 마이그레이션 성과
 

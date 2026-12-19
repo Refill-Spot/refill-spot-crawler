@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS stores (
   refill_type TEXT,
   refill_conditions TEXT,
   is_confirmed_refill BOOLEAN DEFAULT FALSE,
+  refill_evidence JSONB,
   
   -- 이미지 정보 (강화)
   image_urls TEXT[],

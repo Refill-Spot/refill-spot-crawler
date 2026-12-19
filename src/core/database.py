@@ -7,6 +7,7 @@ from datetime import datetime
 import sys
 import os
 import json
+from src.core.refill import crawler_fields, empty_evidence
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', '..', 'config'))
 import config
 
@@ -152,6 +153,12 @@ class DatabaseManager:
         try:
             # 개별 UPSERT 처리 (PostgreSQL ON CONFLICT 사용)
             for store in stores_data:
+                store = dict(store)
+                evidence = store.get('refill_evidence') or empty_evidence(
+                    store.get('diningcode_place_id'), store.get('source_url'),
+                    store.get('observed_at'), 'legacy_unverified'
+                )
+                store.update(crawler_fields(evidence))
                 cursor.execute("""
                     INSERT INTO stores (
                     name, address, position_lat, position_lng, 
@@ -161,12 +168,13 @@ class DatabaseManager:
                     menu_items, menu_categories, signature_menu,
                     price_details, break_time, last_order, holiday, main_image,
                     menu_images, interior_images, review_summary, keywords, atmosphere,
-                    website, social_media, refill_type, refill_conditions, is_confirmed_refill
+                    website, social_media, refill_type, refill_conditions, is_confirmed_refill,
+                    refill_evidence
                 ) VALUES (
                     %s, %s, %s, %s, %s, %s, %s, %s, %s,
                     %s, %s, %s, %s, %s, %s, %s, %s, %s,
                     %s, %s, %s, %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
                 )
                     ON CONFLICT (diningcode_place_id) 
                     DO UPDATE SET
@@ -179,21 +187,31 @@ class DatabaseManager:
                         naver_rating = COALESCE(EXCLUDED.naver_rating, stores.naver_rating),
                         kakao_rating = COALESCE(EXCLUDED.kakao_rating, stores.kakao_rating),
                         diningcode_rating = COALESCE(EXCLUDED.diningcode_rating, stores.diningcode_rating),
-                        open_hours = COALESCE(EXCLUDED.open_hours, stores.open_hours),
-                        open_hours_raw = COALESCE(EXCLUDED.open_hours_raw, stores.open_hours_raw),
-                        price = COALESCE(EXCLUDED.price, stores.price),
-                        refill_items = COALESCE(EXCLUDED.refill_items, stores.refill_items),
+                        open_hours = COALESCE(NULLIF(EXCLUDED.open_hours, ''), stores.open_hours),
+                        open_hours_raw = COALESCE(NULLIF(EXCLUDED.open_hours_raw, ''), stores.open_hours_raw),
+                        price = COALESCE(NULLIF(EXCLUDED.price, ''), stores.price),
+                        refill_items = CASE
+                            WHEN EXCLUDED.refill_evidence->>'parseStatus' IN ('parse_error', 'missing_section', 'legacy_unverified')
+                                AND NOT (
+                                    COALESCE(EXCLUDED.refill_evidence->>'status' = 'ended', FALSE)
+                                    AND EXISTS (
+                                        SELECT 1 FROM jsonb_array_elements(EXCLUDED.refill_evidence->'evidence') AS item
+                                        WHERE item->>'status' = 'ended' AND item->>'kind' <> 'review'
+                                            AND NULLIF(BTRIM(item->>'text'), '') IS NOT NULL
+                                    )
+                                )
+                            THEN stores.refill_items ELSE EXCLUDED.refill_items END,
                         image_urls = COALESCE(EXCLUDED.image_urls, stores.image_urls),
                         phone_number = COALESCE(EXCLUDED.phone_number, stores.phone_number),
                         raw_categories_diningcode = COALESCE(EXCLUDED.raw_categories_diningcode, stores.raw_categories_diningcode),
                         status = EXCLUDED.status,
-                        menu_items = COALESCE(EXCLUDED.menu_items, stores.menu_items),
-                        menu_categories = COALESCE(EXCLUDED.menu_categories, stores.menu_categories),
-                        signature_menu = COALESCE(EXCLUDED.signature_menu, stores.signature_menu),
-                        price_details = COALESCE(EXCLUDED.price_details, stores.price_details),
-                        break_time = COALESCE(EXCLUDED.break_time, stores.break_time),
-                        last_order = COALESCE(EXCLUDED.last_order, stores.last_order),
-                        holiday = COALESCE(EXCLUDED.holiday, stores.holiday),
+                        menu_items = COALESCE(NULLIF(EXCLUDED.menu_items, '[]'::jsonb), stores.menu_items),
+                        menu_categories = COALESCE(NULLIF(EXCLUDED.menu_categories, '{}'::text[]), stores.menu_categories),
+                        signature_menu = COALESCE(NULLIF(EXCLUDED.signature_menu, '{}'::text[]), stores.signature_menu),
+                        price_details = COALESCE(NULLIF(EXCLUDED.price_details, '{}'::text[]), stores.price_details),
+                        break_time = COALESCE(NULLIF(EXCLUDED.break_time, ''), stores.break_time),
+                        last_order = COALESCE(NULLIF(EXCLUDED.last_order, ''), stores.last_order),
+                        holiday = COALESCE(NULLIF(EXCLUDED.holiday, ''), stores.holiday),
                         main_image = COALESCE(EXCLUDED.main_image, stores.main_image),
                         menu_images = COALESCE(EXCLUDED.menu_images, stores.menu_images),
                         interior_images = COALESCE(EXCLUDED.interior_images, stores.interior_images),
@@ -202,9 +220,50 @@ class DatabaseManager:
                         atmosphere = COALESCE(EXCLUDED.atmosphere, stores.atmosphere),
                         website = COALESCE(EXCLUDED.website, stores.website),
                         social_media = COALESCE(EXCLUDED.social_media, stores.social_media),
-                        refill_type = COALESCE(EXCLUDED.refill_type, stores.refill_type),
-                        refill_conditions = COALESCE(EXCLUDED.refill_conditions, stores.refill_conditions),
-                        is_confirmed_refill = EXCLUDED.is_confirmed_refill,
+                        refill_type = CASE
+                            WHEN EXCLUDED.refill_evidence->>'parseStatus' IN ('parse_error', 'missing_section', 'legacy_unverified')
+                                AND NOT (
+                                    COALESCE(EXCLUDED.refill_evidence->>'status' = 'ended', FALSE)
+                                    AND EXISTS (
+                                        SELECT 1 FROM jsonb_array_elements(EXCLUDED.refill_evidence->'evidence') AS item
+                                        WHERE item->>'status' = 'ended' AND item->>'kind' <> 'review'
+                                            AND NULLIF(BTRIM(item->>'text'), '') IS NOT NULL
+                                    )
+                                )
+                            THEN stores.refill_type ELSE EXCLUDED.refill_type END,
+                        refill_conditions = CASE
+                            WHEN EXCLUDED.refill_evidence->>'parseStatus' IN ('parse_error', 'missing_section', 'legacy_unverified')
+                                AND NOT (
+                                    COALESCE(EXCLUDED.refill_evidence->>'status' = 'ended', FALSE)
+                                    AND EXISTS (
+                                        SELECT 1 FROM jsonb_array_elements(EXCLUDED.refill_evidence->'evidence') AS item
+                                        WHERE item->>'status' = 'ended' AND item->>'kind' <> 'review'
+                                            AND NULLIF(BTRIM(item->>'text'), '') IS NOT NULL
+                                    )
+                                )
+                            THEN stores.refill_conditions ELSE EXCLUDED.refill_conditions END,
+                        is_confirmed_refill = CASE
+                            WHEN EXCLUDED.refill_evidence->>'parseStatus' IN ('parse_error', 'missing_section', 'legacy_unverified')
+                                AND NOT (
+                                    COALESCE(EXCLUDED.refill_evidence->>'status' = 'ended', FALSE)
+                                    AND EXISTS (
+                                        SELECT 1 FROM jsonb_array_elements(EXCLUDED.refill_evidence->'evidence') AS item
+                                        WHERE item->>'status' = 'ended' AND item->>'kind' <> 'review'
+                                            AND NULLIF(BTRIM(item->>'text'), '') IS NOT NULL
+                                    )
+                                )
+                            THEN stores.is_confirmed_refill ELSE EXCLUDED.is_confirmed_refill END,
+                        refill_evidence = CASE
+                            WHEN EXCLUDED.refill_evidence->>'parseStatus' IN ('parse_error', 'missing_section', 'legacy_unverified')
+                                AND NOT (
+                                    COALESCE(EXCLUDED.refill_evidence->>'status' = 'ended', FALSE)
+                                    AND EXISTS (
+                                        SELECT 1 FROM jsonb_array_elements(EXCLUDED.refill_evidence->'evidence') AS item
+                                        WHERE item->>'status' = 'ended' AND item->>'kind' <> 'review'
+                                            AND NULLIF(BTRIM(item->>'text'), '') IS NOT NULL
+                                    )
+                                )
+                            THEN stores.refill_evidence ELSE EXCLUDED.refill_evidence END,
                         updated_at = CURRENT_TIMESTAMP
                     RETURNING id
                 """, (
@@ -243,7 +302,8 @@ class DatabaseManager:
                     store.get('social_media', []),
                     store.get('refill_type', ''),
                     store.get('refill_conditions', ''),
-                    store.get('is_confirmed_refill', False)
+                    store.get('is_confirmed_refill', False),
+                    json.dumps(store.get('refill_evidence'), ensure_ascii=False)
                 ))
                 
                 # 삽입/업데이트된 ID 수집

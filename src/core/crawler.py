@@ -2,6 +2,7 @@ import logging
 import time
 import random
 import re
+from datetime import datetime, timezone
 from typing import List, Dict, Optional, Any
 from bs4 import BeautifulSoup
 from selenium import webdriver
@@ -15,6 +16,8 @@ from selenium.webdriver.chrome.options import Options
 import sys
 import os
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', '..'))
+from src.core.refill import crawler_fields, empty_evidence, extract_evidence, extract_menu_items
+from src.core.rendered import extract_hours_info
 
 try:
     from config.config import USER_AGENTS, MIN_DELAY, MAX_DELAY, IMAGE_STORAGE_CONFIG
@@ -518,6 +521,9 @@ class DiningCodeCrawler:
         """실제 상세 정보 추출 로직 (강화된 에러 핸들링)"""
         detail_info = store_info.copy()
         extraction_errors = []
+        detail_info.update(crawler_fields(empty_evidence(
+            store_info.get('diningcode_place_id'), parse_status='parse_error'
+        )))
         
         try:
             place_id = store_info.get('diningcode_place_id', '')
@@ -527,6 +533,9 @@ class DiningCodeCrawler:
             
             # 상세 페이지 URL 생성
             detail_url = f"https://www.diningcode.com/profile.php?rid={place_id}"
+            detail_info.update(crawler_fields(empty_evidence(
+                place_id, detail_url, parse_status='parse_error'
+            )))
             logger.info(f"상세 페이지 접속: {detail_url}")
             
             self.driver.get(detail_url)
@@ -546,6 +555,7 @@ class DiningCodeCrawler:
             
             # BeautifulSoup으로 파싱
             soup = BeautifulSoup(self.driver.page_source, 'html.parser')
+            observed_at = datetime.now(timezone.utc).isoformat()
             
             # 1. 메뉴 정보 추출 (에러 핸들링 강화)
             try:
@@ -672,7 +682,7 @@ class DiningCodeCrawler:
             
             # 9. 무한리필 관련 정보 추출 (에러 핸들링 강화)
             try:
-                refill_info = self._extract_refill_info(soup)
+                refill_info = self._extract_refill_info(soup, place_id, detail_url, observed_at)
                 detail_info.update(refill_info)
                 logger.debug("무한리필 정보 추출 성공")
             except Exception as e:
@@ -752,39 +762,12 @@ class DiningCodeCrawler:
             logger.info("🍽️ 메뉴 정보 추출 시작...")
             
             # 1. 먼저 브라우저 기반 정확한 메뉴 추출 시도
-            browser_menu_items = self._extract_menu_with_browser_verification(soup)
+            browser_menu_items = extract_menu_items(soup)
             if browser_menu_items:
-                menu_info['refill_menu_items'] = browser_menu_items
                 logger.info(f"브라우저 기반 메뉴 추출 성공: {len(browser_menu_items)}개")
             
-            # 2. 기존 로직으로 폴백
-            if not browser_menu_items:
-                # 무한리필 메뉴 정보 추출 (운영 정보 섹션에서)
-                refill_menu_items = self._extract_refill_menu_from_operation_info(soup)
-                menu_info['refill_menu_items'] = refill_menu_items
-                
-                # 일반 메뉴 섹션에서 메뉴 추출
-                general_menu_items = self._extract_general_menu_items(soup)
-                menu_info['menu_items'] = general_menu_items
-            else:
-                # 브라우저 기반 메뉴를 무한리필 메뉴로 설정
-                menu_info['refill_menu_items'] = browser_menu_items
-                menu_info['menu_items'] = []
-                
-                # 브라우저 기반 메뉴를 menu_items에도 구조화하여 저장
-                if browser_menu_items:
-                    # menu_items 필드에 구조화된 형태로 저장
-                    menu_info['menu_items'] = []
-                    for menu_item in browser_menu_items:
-                        structured_item = {
-                            'name': menu_item['name'],
-                            'price': menu_item['price'], 
-                            'price_numeric': menu_item.get('price_numeric', 0),
-                            'is_recommended': menu_item.get('is_recommended', False),
-                            'type': 'browser_verified',
-                            'order': menu_item.get('order', 0)
-                        }
-                        menu_info['menu_items'].append(structured_item)
+            # Only structured listing rows; never infer menus from page/review text.
+            menu_info['menu_items'] = browser_menu_items
             
             # 3. 대표 메뉴 추출
             signature_menu = self._extract_signature_menu(soup)
@@ -830,104 +813,6 @@ class DiningCodeCrawler:
         
         return cleaned.strip()
 
-    def _extract_menu_with_browser_verification(self, soup: BeautifulSoup) -> List[Dict]:
-        """브라우저에서 확인한 구조를 바탕으로 정확한 메뉴 정보 추출"""
-        menu_items = []
-        
-        try:
-            logger.info("🔍 브라우저 기반 메뉴 정보 추출 시작...")
-            
-            # 다이닝코드 메뉴 정보 구조:
-            # 1. "메뉴정보" 텍스트를 가진 paragraph
-            # 2. 그 다음에 오는 ul 리스트
-            # 3. 각 li 안에 두 개의 p 태그 (메뉴명, 가격)
-            
-            # Step 1: 메뉴정보 헤더 찾기
-            menu_header_elem = soup.find('p', string=lambda text: text and '메뉴정보' in text.strip())
-            
-            if not menu_header_elem:
-                # 다른 방법으로 메뉴정보 헤더 찾기
-                menu_header_elem = soup.find(text=lambda text: text and '메뉴정보' in text.strip())
-                if menu_header_elem:
-                    menu_header_elem = menu_header_elem.parent
-            
-            if menu_header_elem:
-                logger.info("✅ 메뉴정보 헤더 발견")
-                
-                # Step 2: 메뉴정보 헤더 다음에 오는 ul 리스트 찾기
-                menu_list = menu_header_elem.find_next_sibling('ul')
-                
-                if menu_list:
-                    logger.info("✅ 메뉴 리스트 발견")
-                    
-                    # Step 3: 각 li 아이템에서 메뉴 정보 추출
-                    list_items = menu_list.find_all('li', recursive=False)  # 직접 자식만
-                    
-                    for i, item in enumerate(list_items):
-                        try:
-                            # 각 li 안의 p 태그들 찾기
-                            paragraphs = item.find_all('p')
-                            
-                            if len(paragraphs) >= 2:
-                                # 첫 번째 p: 메뉴명
-                                menu_name_elem = paragraphs[0]
-                                menu_name = menu_name_elem.get_text(strip=True)
-                                # 광고 텍스트나 불필요한 텍스트 제거
-                                menu_name = self._clean_menu_name(menu_name)
-                                
-                                # 두 번째 p: 가격
-                                price_elem = paragraphs[1]
-                                price_text = price_elem.get_text(strip=True)
-                                
-                                # 유효성 검사
-                                if (menu_name and price_text and 
-                                    len(menu_name) > 0 and len(menu_name) < 100 and
-                                    ('원' in price_text or price_text == '0원')):
-                                    
-                                    # 가격에서 숫자 추출
-                                    price_match = re.search(r'([\d,]+)\s*원', price_text)
-                                    price_numeric = 0
-                                    if price_match:
-                                        price_numeric = int(price_match.group(1).replace(',', ''))
-                                    
-                                    # 추천 여부 확인
-                                    is_recommended = '추천' in menu_name
-                                    
-                                    menu_item = {
-                                        'name': menu_name,
-                                        'price': price_text,
-                                        'price_numeric': price_numeric,
-                                        'is_recommended': is_recommended,
-                                        'source': 'browser_verified',
-                                        'order': i + 1
-                                    }
-                                    
-                                    menu_items.append(menu_item)
-                                    logger.debug(f"📋 메뉴 추출: {menu_name} - {price_text}")
-                                    
-                        except Exception as e:
-                            logger.warning(f"메뉴 아이템 {i} 처리 중 오류: {e}")
-                            continue
-                    
-                    # 가격순 정렬 (0원 제외하고)
-                    paid_items = [item for item in menu_items if item['price_numeric'] > 0]
-                    free_items = [item for item in menu_items if item['price_numeric'] == 0]
-                    
-                    paid_items.sort(key=lambda x: x['price_numeric'])
-                    menu_items = paid_items + free_items
-                    
-                    logger.info(f"✅ 브라우저 기반 메뉴 추출 완료: {len(menu_items)}개")
-                    
-                else:
-                    logger.warning("메뉴 리스트를 찾을 수 없음")
-            else:
-                logger.warning("메뉴정보 헤더를 찾을 수 없음")
-                
-        except Exception as e:
-            logger.error(f"브라우저 기반 메뉴 추출 실패: {e}")
-        
-        return menu_items
-    
     def _extract_general_menu_items(self, soup: BeautifulSoup) -> List[Dict]:
         """일반 메뉴 아이템 추출"""
         menu_items = []
@@ -1392,7 +1277,7 @@ class DiningCodeCrawler:
         
         try:
             # 메뉴 정보에서 가격 추출
-            menu_info = self._extract_menu_with_browser_verification(soup)
+            menu_info = {'menu_items': extract_menu_items(soup)}
             
             if menu_info and menu_info.get('menu_items'):
                 menu_items = menu_info['menu_items']
@@ -1420,6 +1305,8 @@ class DiningCodeCrawler:
 
     def _extract_hours_info(self, detail_soup: BeautifulSoup) -> Dict[str, Any]:
         """영업시간, 브레이크타임, 라스트오더 정보 추출 (개선된 버전)"""
+        if detail_soup.select_one("li.hour, .hour-info") is not None:
+            return extract_hours_info(detail_soup)
         hours_info = {
             'open_hours': '',
             'holiday': '',
@@ -2111,94 +1998,10 @@ class DiningCodeCrawler:
         # 기본적으로 원래 번호 반환
         return phone
 
-    def _extract_refill_info(self, soup: BeautifulSoup) -> Dict:
-        """무한리필 관련 정보 추출 (개선된 버전 - 리뷰 제외)"""
-        refill_info = {
-            'refill_items': [],
-            'refill_type': '',
-            'refill_conditions': '',
-            'is_confirmed_refill': False,
-            'refill_menu_summary': []  # 메뉴 정보와 통합된 요약
-        }
-        
-        try:
-            logger.info("🔄 무한리필 정보 추출 시작...")
-            
-            # 1. 메뉴/운영 정보 섹션만 추출 (리뷰 섹션 제외)
-            operation_text = self._extract_operation_section_text(soup)
-            
-            # 2. 무한리필 확인
-            refill_keywords = ['무한리필', '무제한', '셀프바', '뷔페']
-            for keyword in refill_keywords:
-                if keyword in operation_text:
-                    refill_info['is_confirmed_refill'] = True
-                    break
-            
-            # 3. 무한리필 아이템 추출 (더 정확한 패턴)
-            refill_items = self._extract_clean_refill_items(operation_text)
-            refill_info['refill_items'] = refill_items
-            
-            # 4. 리필 타입 추정
-            if '고기' in operation_text or '삼겹살' in operation_text or '소고기' in operation_text:
-                refill_info['refill_type'] = '고기무한리필'
-            elif '초밥' in operation_text or '회' in operation_text:
-                refill_info['refill_type'] = '초밥뷔페'
-            elif '뷔페' in operation_text:
-                refill_info['refill_type'] = '뷔페'
-            elif '셀프바' in operation_text:
-                refill_info['refill_type'] = '셀프바'
-            else:
-                refill_info['refill_type'] = '무한리필'
-            
-            # 5. 무한리필 조건 추출
-            conditions = self._extract_refill_conditions(operation_text)
-            refill_info['refill_conditions'] = '; '.join(conditions[:5])
-            
-            # 5. 메뉴 정보와 가격 정보를 통합한 요약 생성
-            # (메뉴 추출에서 얻은 refill_menu_items 활용)
-            menu_info = self._extract_menu_info(soup)
-            price_info = self._extract_price_info(soup)
-            
-            # 무한리필 메뉴 요약 생성
-            refill_summary = []
-            
-            # 가격 정보가 있는 경우
-            if price_info.get('refill_prices'):
-                for price_item in price_info['refill_prices']:
-                    refill_summary.append({
-                        'name': price_item['name'],
-                        'price': price_item['price'],
-                        'type': 'price_menu'
-                    })
-            
-            # 메뉴 정보가 있는 경우
-            if menu_info.get('refill_menu_items'):
-                for menu_item in menu_info['refill_menu_items']:
-                    # 중복 체크 (이름이 같은 경우 제외)
-                    if not any(item['name'] == menu_item['name'] for item in refill_summary):
-                        refill_summary.append({
-                            'name': menu_item['name'],
-                            'price': menu_item.get('price', ''),
-                            'type': 'menu_item'
-                        })
-            
-            # 일반 무한리필 아이템 추가
-            for item in refill_info['refill_items']:
-                if not any(summary_item['name'] == item for summary_item in refill_summary):
-                    refill_summary.append({
-                        'name': item,
-                        'price': '',
-                        'type': 'general_item'
-                    })
-            
-            refill_info['refill_menu_summary'] = refill_summary[:10]  # 최대 10개
-            
-            logger.info(f"무한리필 정보 추출 완료: {len(refill_info['refill_items'])}개 아이템, {len(refill_summary)}개 요약")
-            
-        except Exception as e:
-            logger.error(f"무한리필 정보 추출 실패: {e}")
-        
-        return refill_info
+    def _extract_refill_info(self, soup: BeautifulSoup, source_id=None,
+                             source_url=None, observed_at=None) -> Dict:
+        """Confirm only explicit menu evidence; retain uncertain and ended claims."""
+        return crawler_fields(extract_evidence(soup, source_id, source_url, observed_at))
     
     def _extract_coordinate_info(self, soup: BeautifulSoup) -> Dict:
         """좌표 정보 추출 (다이닝코드 상세 페이지에서) - 개선된 버전"""
@@ -2692,43 +2495,6 @@ class DiningCodeCrawler:
         # 크롤링 통계 출력
         self.print_stats()
 
-    def _extract_operation_section_text(self, soup: BeautifulSoup) -> str:
-        """운영 정보 섹션 텍스트 추출 (리뷰 섹션 제외)"""
-        try:
-            # 운영 정보 관련 섹션만 추출
-            operation_sections = []
-            
-            # 메뉴 정보 섹션
-            menu_section = soup.find(lambda tag: tag.name == 'p' and tag.get_text(strip=True) == '메뉴정보')
-            if menu_section:
-                # 메뉴정보 다음 ul 태그까지
-                next_ul = menu_section.find_next_sibling('ul')
-                if next_ul:
-                    operation_sections.append(next_ul.get_text(strip=True))
-            
-            # 영업시간 정보
-            hours_elements = soup.find_all(string=re.compile(r'영업시간|운영시간'))
-            for element in hours_elements:
-                if element.parent:
-                    operation_sections.append(element.parent.get_text(strip=True))
-            
-            # 가격 정보
-            price_elements = soup.find_all(string=re.compile(r'가격|요금|원'))
-            for element in price_elements[:5]:  # 최대 5개만
-                if element.parent:
-                    operation_sections.append(element.parent.get_text(strip=True))
-            
-            # 무한리필 관련 텍스트
-            refill_elements = soup.find_all(string=re.compile(r'무한리필|무제한|셀프바|뷔페'))
-            for element in refill_elements:
-                if element.parent:
-                    operation_sections.append(element.parent.get_text(strip=True))
-            
-            return ' '.join(operation_sections)
-            
-        except Exception as e:
-            logger.error(f"운영 정보 섹션 추출 실패: {e}")
-            return soup.get_text()[:1000] if soup else ""
 
 # 테스트 실행 함수
 def test_crawling():
