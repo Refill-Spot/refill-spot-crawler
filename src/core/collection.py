@@ -134,14 +134,16 @@ def parse_listing(html, entry, observed_at):
 def browser_script(source_url):
     # All scope is local to this invocation. Never attach to or close user tabs.
     return r'''await (async () => {
+      let task;
       let owned;
       let result = {status: "parse_failure"};
       try {
-        await listBrowserTabs();
-        owned = await openTab(SOURCE);
+        task = await createTaskSpace("refill-spot-collect-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8));
+        owned = task.page("p1");
+        await owned.goto(SOURCE);
         const url = await owned.url();
         const title = await owned.title();
-        const view = await snapshot(owned, {interactive: true});
+        const view = await owned.snapshot();
         const blocked = /captcha|access\s*denied|verify you are human|접근\s*(차단|제한)/i;
         if (blocked.test(title + " " + String(view))) result = {status: "blocked"};
         else if (url !== SOURCE) result = {status: "blocked"};
@@ -149,8 +151,8 @@ def browser_script(source_url):
       } catch (error) {
         result = {status: /timeout/i.test(String(error)) ? "timeout" : "parse_failure"};
       } finally {
-        if (owned) {
-          try { await owned.close(); } catch (error) {}
+        if (task) {
+          try { await task.finish({keep: []}); } catch (error) {}
         }
       }
       console.log("COLLECTION_RESULT=" + JSON.stringify(result));
@@ -160,7 +162,8 @@ def browser_script(source_url):
 def fetch_rendered(entry):
     for attempt in range(2):
         try:
-            completed = subprocess.run(["aside", "repl", browser_script(entry["sourceUrl"])],
+            completed = subprocess.run(["ego-browser", "nodejs"],
+                                       input=browser_script(entry["sourceUrl"]),
                                        capture_output=True, text=True, encoding="utf-8", timeout=120)
         except subprocess.TimeoutExpired:
             raise CollectionError("timeout", "browser_timeout") from None

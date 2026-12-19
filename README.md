@@ -11,10 +11,7 @@ exactly 436 unique alphanumeric IDs), `--checkpoint <discovery-checkpoint.json>`
 `--output <pending-candidates.json>`, and `--confirm-source-permission`.
 The permission flag confirms the operator's prior source collection permission.
 `--limit-districts` defaults to 3, maximum 25, in the script's fixed district order.
-The invoking parent must declare browser activity
-`{"kind":"browser","provider":"aside","mode":"repl"}` on the invocation.
-
-Transport uses only installed Aside via subprocess, sequentially, with a 3-second
+Transport uses only installed `ego-browser nodejs` via subprocess, sequentially, with a 3-second
 gap and 120-second call timeout. Each district is checkpointed; attempted districts
 are not retried on resume. Increasing the limit extends the same checkpoint.
 Any transport error or CAPTCHA/access block stops discovery without bypass.
@@ -24,9 +21,9 @@ Known IDs and cross-district duplicates are excluded. Output is a **pending-only
 non-publication envelope**, not an import/export payload: search presence confirms
 neither Seoul location nor refill eligibility. Every candidate remains
 `regionStatus='needs_address_verification'`; missing/invalid fields and district
-error statuses are reported separately. A killed CLI can prevent owned-tab cleanup.
+error statuses are reported separately. A killed CLI can prevent owned-space cleanup.
 
-Offline verification (mocked Aside and local Node DOM-contract tests; no source access):
+Offline verification (mocked ego-browser and local Node DOM-contract tests; no source access):
 `venv/Scripts/python.exe -m pytest src/tests/test_discover_seoul.py -q`
 
 ## Manual local staging collector
@@ -62,8 +59,8 @@ Offline fixtures are UTF-8 `<sourceId>.html` files, explicitly marked
 `synthetic/offline` in checkpoint/report. Offline mode cannot be combined with
 the permission flag. Dry-run validates input without fetching or writing.
 For separately authorized source access, omit offline mode and supply
-`--confirm-source-permission`; transport uses installed `aside repl`, rendered
-DOM only, and a new owned tab per request. Existing user tabs are never attached
+`--confirm-source-permission`; transport uses installed `ego-browser nodejs`, rendered
+DOM only, and a new isolated task space per request. Existing user tabs are never attached
 or closed. CAPTCHA/access denial stops the run without bypass.
 
 Defaults: at most 5 attempted records per invocation (`--limit` 1–30), minimum
@@ -95,8 +92,8 @@ observation time means fixture processing time, not a live source observation.
 `confirmed` describes listing evidence only: currentness remains `unverified`,
 and human review is required before any publication.
 
-Limitations: live transport is not validated by offline tests; unexpected Aside
-output fails closed. Normal execution closes only its owned tab in `finally`;
+Limitations: live transport is not validated by offline tests; unexpected ego-browser
+output fails closed. Normal execution closes only its owned task space in `finally`;
 a killed CLI/browser crash can prevent cleanup. Source HTML changes still need
 parser review. Resume skips successful live records without checking freshness;
 use a new checkpoint/output for an explicitly authorized fresh observation.

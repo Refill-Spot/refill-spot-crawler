@@ -1,4 +1,4 @@
-"""Offline only: mocked Aside subprocess and a local JS DOM-contract harness."""
+"""Offline only: mocked ego-browser subprocess and a local JS DOM-contract harness."""
 import json
 from pathlib import Path
 import shutil
@@ -119,14 +119,15 @@ class DiscoveryTests(unittest.TestCase):
     def test_subprocess_protocol_timeout_and_no_retry(self, run):
         run.return_value = completed([])
         self.assertEqual(discovery.fetch_district("종로구"), {"status": "ok", "rows": []})
-        self.assertEqual(run.call_args.args[0][:2], ["aside", "repl"])
+        self.assertEqual(run.call_args.args[0], ["ego-browser", "nodejs"])
+        self.assertEqual(run.call_args.kwargs["input"], discovery.browser_script("종로구"))
         self.assertEqual(run.call_args.kwargs["timeout"], 120)
         self.assertNotIn("shell", run.call_args.kwargs)
         for stdout in ["", discovery.MARKER + "[]", discovery.MARKER + "{", discovery.MARKER + '{"status":"ok","rows":null}',
                        completed().stdout * 2]:
             run.return_value = subprocess.CompletedProcess([], 0, stdout, "private diagnostic")
             self.assertEqual(discovery.fetch_district("종로구")["status"], "protocol_error")
-        run.side_effect = subprocess.TimeoutExpired("aside", 120)
+        run.side_effect = subprocess.TimeoutExpired("ego-browser", 120)
         self.assertEqual(discovery.fetch_district("종로구")["status"], "timeout")
         run.side_effect = OSError("private diagnostic")
         self.assertEqual(discovery.fetch_district("종로구")["status"], "browser_error")
@@ -156,7 +157,7 @@ class DiscoveryTests(unittest.TestCase):
 
     @patch.object(discovery.subprocess, "run")
     def test_timeout_checkpoint_and_resume_stop(self, run):
-        run.side_effect = subprocess.TimeoutExpired("aside", 120)
+        run.side_effect = subprocess.TimeoutExpired("ego-browser", 120)
         state = self.discover()
         self.assertEqual(state["stopped"], "timeout")
         self.assertEqual(state["districts"]["종로구"]["status"], "timeout")
@@ -187,7 +188,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(state["districts"]["종로구"]["status"], "interrupted")
         run.assert_not_called()
 
-    def test_cli_requires_permission_without_launching_aside(self):
+    def test_cli_requires_permission_without_launching_browser(self):
         result = subprocess.run([__import__("sys").executable, "scripts/discover_seoul.py",
                                  "--existing-manifest", str(self.manifest), "--checkpoint", str(self.checkpoint),
                                  "--output", str(self.output)], capture_output=True, text=True)
@@ -231,16 +232,19 @@ const document = {
 };
 globalThis.document = document;
 const owned = {
+  goto: async url => { if (url !== input.source) throw Error('bad target'); calls.push('goto'); },
   url: async () => { calls.push('url'); return input.actualUrl; },
   title: async () => { calls.push('title'); return input.title; },
-  evaluate: async fn => { evaluated++; if (input.failEvaluate) throw Error('failure'); return fn(); },
-  close: async () => { closed++; }
+  snapshot: async () => { calls.push('snapshot'); return 'public search'; },
+  evaluate: async fn => { evaluated++; if (input.failEvaluate) throw Error('failure'); return fn(); }
+};
+const task = {
+  page: label => { if (label !== 'p1') throw Error('bad page label'); calls.push('page'); return owned; },
+  finish: async options => { if (!options || !Array.isArray(options.keep) || options.keep.length !== 0) throw Error('bad finish'); closed++; }
 };
 const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
-await new AsyncFunction('listBrowserTabs', 'openTab', 'snapshot', input.script)(
-  async () => { calls.push('list'); return []; },
-  async url => { if (url !== input.source) throw Error('bad target'); calls.push('open'); return owned; },
-  async (page, options) => { if (page !== owned || !options.interactive) throw Error('bad snapshot'); calls.push('snapshot'); return 'public search'; }
+await new AsyncFunction('createTaskSpace', input.script)(
+  async name => { if (!String(name).startsWith('refill-spot-discover-')) throw Error('bad space'); calls.push('createTaskSpace'); return task; }
 );
 console.log('HARNESS=' + JSON.stringify({closed, evaluated, calls}));
 '''
@@ -274,7 +278,7 @@ console.log('HARNESS=' + JSON.stringify({closed, evaluated, calls}));
         self.assertEqual(result["rows"][1]["address"], "서울특별시 중구 실제주소")
         self.assertEqual(result["rows"][2]["address"], "경기도 실제주소")
         self.assertNotIn("secret", json.dumps(result))
-        self.assertEqual(harness, {"closed": 1, "evaluated": 1, "calls": ["list", "open", "url", "title", "snapshot"]})
+        self.assertEqual(harness, {"closed": 1, "evaluated": 1, "calls": ["createTaskSpace", "page", "goto", "url", "title", "snapshot"]})
 
     def test_block_redirect_exception_and_cleanup(self):
         for kwargs, status, evaluated in [({"title": "CAPTCHA"}, "blocked", 0),

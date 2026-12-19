@@ -1,4 +1,4 @@
-"""Synthetic transport tests: never launch Aside or connect to a database."""
+"""Synthetic transport tests: never launch ego-browser or connect to a database."""
 import json
 from pathlib import Path
 import subprocess
@@ -254,7 +254,7 @@ class TransportTests(unittest.TestCase):
 
     @patch("src.core.collection.subprocess.run")
     def test_timeout_and_protocol(self, run):
-        run.side_effect = subprocess.TimeoutExpired("aside", 120)
+        run.side_effect = subprocess.TimeoutExpired("ego-browser", 120)
         with self.assertRaises(CollectionError) as error:
             fetch_rendered(entry("a"))
         self.assertEqual(error.exception.status, "timeout")
@@ -265,9 +265,10 @@ class TransportTests(unittest.TestCase):
         run.return_value = subprocess.CompletedProcess([], 0, 'COLLECTION_RESULT={"status":"ok","html":"safe"}\n', "")
         self.assertEqual(fetch_rendered(entry("a")), "safe")
         self.assertEqual(run.call_args.kwargs["timeout"], 120)
-        self.assertEqual(run.call_args.args[0][:2], ["aside", "repl"])
-        script = browser_script(entry("a")["sourceUrl"])
-        for required in ("listBrowserTabs()", "openTab(", "owned.url()", "owned.title()", "snapshot(owned", "finally", "owned.close()"):
+        self.assertEqual(run.call_args.args[0], ["ego-browser", "nodejs"])
+        script = run.call_args.kwargs["input"]
+        self.assertEqual(script, browser_script(entry("a")["sourceUrl"]))
+        for required in ("createTaskSpace(", 'task.page("p1")', "owned.goto(", "owned.url()", "owned.title()", "owned.snapshot()", "finally", "task.finish({keep: []})"):
             self.assertIn(required, script)
         run.return_value = subprocess.CompletedProcess([], 0, "unrecognized output", "secret")
         with self.assertRaises(CollectionError) as error:
@@ -372,8 +373,10 @@ async function step(name) {
   if (scenario.fail === name) throw new Error(scenario.error || "Synthetic error");
 }
 const owned = {
+  async goto(url) { assert.equal(this, owned); assert.equal(url, source); await step("goto"); },
   async url() { assert.equal(this, owned); await step("url"); return scenario.url || source; },
   async title() { assert.equal(this, owned); await step("title"); return scenario.title || "Listing"; },
+  async snapshot() { assert.equal(this, owned); await step("snapshot"); return scenario.view || "Listing text"; },
   async evaluate(callback) {
     assert.equal(this, owned);
     await step("evaluate");
@@ -381,35 +384,31 @@ const owned = {
       documentElement: {outerHTML: "<html>synthetic</html>"}
     });
   },
-  async close() { assert.equal(this, owned); await step("close"); }
+};
+const task = {
+  page(label) { assert.equal(this, task); assert.equal(label, "p1"); events.push("page"); return owned; },
+  async finish(options) { assert.equal(this, task); assert.deepEqual(options, {keep: []}); await step("finish"); }
 };
 const forbidden = new Proxy({}, {get() { throw new Error("Global page accessed"); }});
 async function main() {
-  await new AsyncFunction("listBrowserTabs", "openTab", "snapshot", "console", "page", "closeTab", script)(
-    async () => { await step("lookup"); return []; },
-    async url => { assert.equal(url, source); await step("open"); return owned; },
-    async (page, options) => {
-      assert.equal(page, owned);
-      assert.deepEqual(options, {interactive: true});
-      await step("snapshot");
-      return scenario.view || "Listing text";
-    },
+  await new AsyncFunction("createTaskSpace", "console", "page", "closeTab", script)(
+    async name => { assert.match(String(name), /^refill-spot-collect-/); await step("createTaskSpace"); return task; },
     {log(line) { events.push("print"); output.push(line); }},
     forbidden,
     () => { throw new Error("Global closeTab called"); }
   );
   // Check immediately upon AsyncFunction completion, before delayed work can finish.
-  assert.equal(output.length, 1, "Invocation must await lookup and print its result");
-  assert.equal(events[0], "lookup");
+  assert.equal(output.length, 1, "Invocation must await task completion and print its result");
+  assert.equal(events[0], "createTaskSpace");
   assert.equal(events.at(-1), "print");
   const result = JSON.parse(output[0].replace(/^COLLECTION_RESULT=/, ""));
   assert.equal(result.status, scenario.status);
-  const acquired = events.includes("open") && scenario.fail !== "open";
-  assert.equal(events.includes("close"), acquired);
-  if (acquired) assert.equal(events.at(-2), "close");
+  const acquired = events.includes("createTaskSpace") && scenario.fail !== "createTaskSpace";
+  assert.equal(events.includes("finish"), acquired);
+  if (acquired) assert.equal(events.at(-2), "finish");
   if (scenario.status === "ok") {
     assert.equal(result.html, "<html>synthetic</html>");
-    assert.deepEqual(events, ["lookup", "open", "url", "title", "snapshot", "evaluate", "close", "print"]);
+    assert.deepEqual(events, ["createTaskSpace", "page", "goto", "url", "title", "snapshot", "evaluate", "finish", "print"]);
   } else {
     assert.equal(result.html, undefined);
     if (!scenario.fail) assert.equal(events.includes("evaluate"), false);
@@ -419,12 +418,12 @@ main().catch(error => { console.error(error); process.exitCode = 1; });
 '''
         scenarios = [
             {"status": "ok"},
-            {"status": "ok", "fail": "close"},
+            {"status": "ok", "fail": "finish"},
             {"status": "blocked", "view": "Verify you are human"},
             {"status": "blocked", "title": "Access Denied"},
             {"status": "blocked", "url": "https://example.invalid/"},
         ]
-        for stage in ("lookup", "open", "url", "title", "snapshot", "evaluate"):
+        for stage in ("createTaskSpace", "goto", "url", "title", "snapshot", "evaluate"):
             for message, status in (("Synthetic error", "parse_failure"), ("Timeout expired", "timeout")):
                 scenarios.append({"fail": stage, "error": message, "status": status})
         for scenario in scenarios:

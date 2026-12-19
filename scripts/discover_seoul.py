@@ -1,6 +1,6 @@
 """Manual pending-candidate discovery, never publication or eligibility evidence.
 
-The invoking parent must declare Aside browser activity (provider=aside, mode=repl).
+Transport uses the installed ego-browser CLI (`ego-browser nodejs`) with an isolated task space.
 """
 import argparse
 import json
@@ -44,14 +44,16 @@ def profile_id(url):
 
 def browser_script(district):
     source = json.dumps(search_url(district))
-    return r'''let owned;
+    return r'''let task;
+let owned;
 let result = {status: "protocol_error"};
 try {
-  await listBrowserTabs();
-  owned = await openTab(SOURCE);
+  task = await createTaskSpace("refill-spot-discover-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8));
+  owned = task.page("p1");
+  await owned.goto(SOURCE);
   const url = await owned.url();
   const title = await owned.title();
-  const view = await snapshot(owned, {interactive: true});
+  const view = await owned.snapshot();
   const blocked = /captcha|access\s*denied|verify you are human|접근\s*(차단|제한)|자동\s*입력\s*방지/i;
   if (blocked.test(title + " " + JSON.stringify(view))) result = {status: "blocked"};
   else if (url !== SOURCE) result = {status: "unexpected_url"};
@@ -80,8 +82,8 @@ try {
 } catch (error) {
   result = {status: /timeout/i.test(String(error)) ? "timeout" : "browser_error"};
 } finally {
-  if (owned) {
-    try { await owned.close(); } catch { result = {status: "cleanup_error"}; }
+  if (task) {
+    try { await task.finish({keep: []}); } catch { result = {status: "cleanup_error"}; }
   }
 }
 console.log("SEOUL_DISCOVERY_RESULT=" + JSON.stringify(result));
@@ -91,7 +93,7 @@ console.log("SEOUL_DISCOVERY_RESULT=" + JSON.stringify(result));
 def fetch_district(district):
     try:
         completed = subprocess.run(
-            ["aside", "repl", browser_script(district)], capture_output=True,
+            ["ego-browser", "nodejs"], input=browser_script(district), capture_output=True,
             text=True, encoding="utf-8", timeout=120,
         )
     except subprocess.TimeoutExpired:
