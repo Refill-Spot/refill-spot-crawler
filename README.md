@@ -43,7 +43,7 @@ refill-spot-crawler/
 ## 설치
 
 ```bash
-git clone https://github.com/webstrdy00/refill-spot-crawler.git
+git clone https://github.com/Refill-Spot/refill-spot-crawler.git
 cd refill-spot-crawler
 ```
 
