@@ -216,7 +216,7 @@ class LiveVerificationTests(unittest.TestCase):
         ]
         self.assertEqual(self.run_verify(), {"attempted": 1, "resumed": 0, "errors": 0})
         self.assertEqual(run.call_count, 2)
-        self.sleep.assert_called_once_with(2)
+        self.sleep.assert_called_once_with(3)
         self.assertIsNone(self.records()[0]["reasonCode"])
         for path in (self.output, self.checkpoint):
             data = path.read_text(encoding="utf-8")

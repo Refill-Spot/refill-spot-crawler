@@ -133,7 +133,9 @@ def parse_listing(html, entry, observed_at):
 
 def browser_script(source_url):
     # All scope is local to this invocation. Never attach to or close user tabs.
-    return r'''await (async () => {
+    # No leading await: "await (...)" also parses as a plain call, so ego-browser
+    # would run it as a sync script and fail. The CLI waits for the pending promise.
+    return r'''(async () => {
       let task;
       let owned;
       let result = {status: "parse_failure"};
@@ -159,41 +161,59 @@ def browser_script(source_url):
     })()'''.replace("SOURCE", json.dumps(source_url))
 
 
+def protocol_html(completed):
+    """Return the rendered HTML, or None when the CLI printed no protocol line."""
+    # Inspect the protocol before the exit code: a rendered failure keeps its own
+    # status even if the CLI also exits nonzero. Never log CLI diagnostics.
+    for line in completed.stdout.splitlines():
+        if not line.startswith("COLLECTION_RESULT="):
+            continue
+        try:
+            result = json.loads(line.partition("=")[2])
+        except ValueError:
+            raise CollectionError("parse_failure", "protocol_invalid_result") from None
+        if not isinstance(result, dict) or result.get("status") not in (
+                "ok", "blocked", "timeout", "parse_failure"):
+            raise CollectionError("parse_failure", "protocol_invalid_result")
+        if result["status"] != "ok":
+            raise CollectionError(result["status"])
+        if not isinstance(result.get("html"), str):
+            raise CollectionError("parse_failure", "protocol_invalid_result")
+        if completed.returncode:
+            raise CollectionError("parse_failure", "cli_exit_nonzero")
+        return result["html"]
+    return None
+
+
 def fetch_rendered(entry):
+    # At most two attempts in total. Only a timeout or missing protocol output is
+    # retried; blocked, malformed and other rendered failures are final.
     for attempt in range(2):
         try:
+            # ego-browser prints console.log to stderr, so read both streams as one.
             completed = subprocess.run(["ego-browser", "nodejs"],
                                        input=browser_script(entry["sourceUrl"]),
-                                       capture_output=True, text=True, encoding="utf-8", timeout=120)
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                       text=True, encoding="utf-8", timeout=120)
+            html = protocol_html(completed)
         except subprocess.TimeoutExpired:
-            raise CollectionError("timeout", "browser_timeout") from None
+            failure = CollectionError("timeout", "browser_timeout")
         except OSError:
             raise CollectionError("parse_failure", "cli_unavailable") from None
-        # Inspect the protocol before the exit code: a rendered failure must not
-        # be retried even if the CLI also exits nonzero. Never log CLI diagnostics.
-        for line in completed.stdout.splitlines():
-            if not line.startswith("COLLECTION_RESULT="):
-                continue
-            try:
-                result = json.loads(line.partition("=")[2])
-            except ValueError:
-                raise CollectionError("parse_failure", "protocol_invalid_result") from None
-            if not isinstance(result, dict) or result.get("status") not in (
-                    "ok", "blocked", "timeout", "parse_failure"):
-                raise CollectionError("parse_failure", "protocol_invalid_result")
-            if result["status"] != "ok":
-                raise CollectionError(result["status"])
-            if not isinstance(result.get("html"), str):
-                raise CollectionError("parse_failure", "protocol_invalid_result")
-            if completed.returncode:
-                raise CollectionError("parse_failure", "cli_exit_nonzero")
-            return result["html"]
-        reason = "cli_exit_nonzero" if completed.returncode else "protocol_missing_result"
-        if attempt == 1:
-            raise CollectionError("parse_failure", reason)
-        # Only missing protocol output (with or without a nonzero exit) is
-        # retryable. No HTML or rendered status has been obtained at this point.
-        time.sleep(2)
+        except CollectionError as error:
+            if error.status != "timeout":
+                raise
+            failure = error
+        else:
+            if html is not None:
+                return html
+            failure = CollectionError(
+                "parse_failure",
+                "cli_exit_nonzero" if completed.returncode else "protocol_missing_result")
+        if attempt == 0:
+            # Matches the minimum gap between source requests.
+            time.sleep(3)
+    raise failure
 
 
 def collect(entries, checkpoint, output, report, *, limit=5, gap=2.0,

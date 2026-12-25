@@ -92,8 +92,10 @@ console.log("SEOUL_DISCOVERY_RESULT=" + JSON.stringify(result));
 
 def fetch_district(district):
     try:
+        # ego-browser prints console.log to stderr, so read both streams as one.
         completed = subprocess.run(
-            ["ego-browser", "nodejs"], input=browser_script(district), capture_output=True,
+            ["ego-browser", "nodejs"], input=browser_script(district),
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", timeout=120,
         )
     except subprocess.TimeoutExpired:

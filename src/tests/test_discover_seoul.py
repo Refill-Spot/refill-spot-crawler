@@ -122,6 +122,8 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(run.call_args.args[0], ["ego-browser", "nodejs"])
         self.assertEqual(run.call_args.kwargs["input"], discovery.browser_script("종로구"))
         self.assertEqual(run.call_args.kwargs["timeout"], 120)
+        self.assertEqual(run.call_args.kwargs["stdout"], subprocess.PIPE)
+        self.assertEqual(run.call_args.kwargs["stderr"], subprocess.STDOUT)
         self.assertNotIn("shell", run.call_args.kwargs)
         for stdout in ["", discovery.MARKER + "[]", discovery.MARKER + "{", discovery.MARKER + '{"status":"ok","rows":null}',
                        completed().stdout * 2]:

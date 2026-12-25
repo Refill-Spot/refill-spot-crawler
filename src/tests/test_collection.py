@@ -259,13 +259,15 @@ class TransportTests(unittest.TestCase):
             fetch_rendered(entry("a"))
         self.assertEqual(error.exception.status, "timeout")
         self.assertEqual(error.exception.reasonCode, "browser_timeout")
-        self.assertEqual(run.call_count, 1)
-        self.sleep.assert_not_called()
+        self.assertEqual(run.call_count, 2)
+        self.sleep.assert_called_once_with(3)
         run.side_effect = None
         run.return_value = subprocess.CompletedProcess([], 0, 'COLLECTION_RESULT={"status":"ok","html":"safe"}\n', "")
         self.assertEqual(fetch_rendered(entry("a")), "safe")
         self.assertEqual(run.call_args.kwargs["timeout"], 120)
         self.assertEqual(run.call_args.args[0], ["ego-browser", "nodejs"])
+        self.assertEqual(run.call_args.kwargs["stdout"], subprocess.PIPE)
+        self.assertEqual(run.call_args.kwargs["stderr"], subprocess.STDOUT)
         script = run.call_args.kwargs["input"]
         self.assertEqual(script, browser_script(entry("a")["sourceUrl"]))
         for required in ("createTaskSpace(", 'task.page("p1")', "owned.goto(", "owned.url()", "owned.title()", "owned.snapshot()", "finally", "task.finish({keep: []})"):
@@ -288,7 +290,34 @@ class TransportTests(unittest.TestCase):
                 ]
                 self.assertEqual(fetch_rendered(entry("a")), "safe")
                 self.assertEqual(run.call_count, 2)
-                self.sleep.assert_called_once_with(2)
+                self.sleep.assert_called_once_with(3)
+
+    @patch("src.core.collection.subprocess.run")
+    def test_timeout_retries_exactly_once(self, run):
+        def result(status, code=0, **extra):
+            return subprocess.CompletedProcess(
+                [], code, "COLLECTION_RESULT=" + json.dumps({"status": status, **extra}), "")
+
+        expired = subprocess.TimeoutExpired("ego-browser", 120)
+        for first in (expired, result("timeout"), result("timeout", 1)):
+            for second, expected in ((result("ok", html="safe"), None),
+                                     (result("timeout"), ("timeout", "browser_timeout")),
+                                     (expired, ("timeout", "browser_timeout")),
+                                     (result("blocked"), ("blocked", "blocked")),
+                                     (subprocess.CompletedProcess([], 0, "", ""),
+                                      ("parse_failure", "protocol_missing_result"))):
+                with self.subTest(first=first, second=second):
+                    run.reset_mock()
+                    self.sleep.reset_mock()
+                    run.side_effect = [first, second]
+                    if expected is None:
+                        self.assertEqual(fetch_rendered(entry("a")), "safe")
+                    else:
+                        with self.assertRaises(CollectionError) as error:
+                            fetch_rendered(entry("a"))
+                        self.assertEqual((error.exception.status, error.exception.reasonCode), expected)
+                    self.assertEqual(run.call_count, 2)
+                    self.sleep.assert_called_once_with(3)
 
     @patch("src.core.collection.subprocess.run")
     def test_repeated_startup_failure_is_bounded_and_sanitized(self, run):
@@ -305,12 +334,12 @@ class TransportTests(unittest.TestCase):
                 self.assertNotIn("PRIVATE", repr(vars(error.exception)))
                 self.assertNotIn("SECRET", repr(vars(error.exception)))
                 self.assertEqual(run.call_count, 2)
-                self.sleep.assert_called_once_with(2)
+                self.sleep.assert_called_once_with(3)
 
     @patch("src.core.collection.subprocess.run")
-    def test_rendered_results_never_retry_even_with_nonzero_exit(self, run):
+    def test_other_rendered_results_never_retry_even_with_nonzero_exit(self, run):
         for code in (0, 1):
-            for status, reason in (("blocked", "blocked"), ("timeout", "browser_timeout"),
+            for status, reason in (("blocked", "blocked"),
                                    ("parse_failure", "rendered_parse_failure")):
                 with self.subTest(code=code, status=status):
                     run.reset_mock()
@@ -364,7 +393,6 @@ class TransportTests(unittest.TestCase):
         harness = r'''
 const assert = require("node:assert/strict");
 const {script, source, scenario} = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
-const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const events = [];
 const output = [];
 async function step(name) {
@@ -391,13 +419,15 @@ const task = {
 };
 const forbidden = new Proxy({}, {get() { throw new Error("Global page accessed"); }});
 async function main() {
-  await new AsyncFunction("createTaskSpace", "console", "page", "closeTab", script)(
+  // ego-browser runs parseable input as a plain script, where a leading
+  // "await (...)" is a call to an undefined function. Keep this wrapper non-async.
+  await new Function("createTaskSpace", "console", "page", "closeTab", "return " + script)(
     async name => { assert.match(String(name), /^refill-spot-collect-/); await step("createTaskSpace"); return task; },
     {log(line) { events.push("print"); output.push(line); }},
     forbidden,
     () => { throw new Error("Global closeTab called"); }
   );
-  // Check immediately upon AsyncFunction completion, before delayed work can finish.
+  // Check immediately upon script completion, before delayed work can finish.
   assert.equal(output.length, 1, "Invocation must await task completion and print its result");
   assert.equal(events[0], "createTaskSpace");
   assert.equal(events.at(-1), "print");
